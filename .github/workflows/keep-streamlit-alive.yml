@@ -2,11 +2,15 @@ name: 🌅 Đánh thức Streamlit Apps
 
 on:
   schedule:
-    # 6 tiếng/lần (giờ UTC). Streamlit cho app ngủ sau ~12 tiếng không ai vào,
-    # nên 6 tiếng để dư chỗ khi GitHub chạy trễ hoặc bỏ lượt.
+    # 3 tiếng/lần (giờ UTC). Streamlit cho app ngủ sau 12 tiếng không ai vào.
+    # GitHub hay chạy trễ hoặc bỏ lượt lúc đông, nên chạy dày để lỡ 2–3 lượt vẫn kịp.
     # Phút 17 thay vì 00 để tránh giờ cao điểm của GitHub.
-    - cron: "17 */6 * * *"
+    - cron: "17 */3 * * *"
   workflow_dispatch:   # cho phép bấm chạy tay
+
+# Cần quyền ghi để bước "nhịp tim" commit được (giữ lịch chạy không bị GitHub tắt)
+permissions:
+  contents: write
 
 # Không cho 2 lượt chạy chồng lên nhau
 concurrency:
@@ -16,7 +20,7 @@ concurrency:
 jobs:
   wake-apps:
     runs-on: ubuntu-latest
-    timeout-minutes: 55   # script tự dừng ở 45 phút, còn dư để lưu ảnh chụp
+    timeout-minutes: 25   # script tự dừng ở 20 phút, còn dư để lưu ảnh chụp
 
     steps:
       - name: 📥 Checkout repo
@@ -43,7 +47,7 @@ jobs:
           CHROMEDRIVER_PATH: ${{ steps.chrome.outputs.chromedriver-path }}
           PYTHONUNBUFFERED: "1"
           MAX_WORKERS: "4"
-          TOTAL_BUDGET: "2700"   # 45 phút
+          TOTAL_BUDGET: "1200"   # 20 phút
         run: python -u wake_streamlit.py
 
       - name: 📸 Lưu ảnh chụp các app có vấn đề
@@ -54,3 +58,21 @@ jobs:
           path: screenshots/
           if-no-files-found: ignore
           retention-days: 7
+
+      # GitHub tự TẮT lịch chạy (schedule) nếu repo không có hoạt động trong 60 ngày.
+      # Bước này cứ 45 ngày tự commit một file nhỏ để lịch chạy không bao giờ bị tắt.
+      - name: 💓 Nhịp tim giữ lịch chạy
+        if: always()
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          days=$(( (now - last) / 86400 ))
+          echo "Lần commit gần nhất cách đây $days ngày"
+          if [ "$days" -ge 45 ]; then
+            date -u +"%Y-%m-%dT%H:%M:%SZ" > .heartbeat
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .heartbeat
+            git commit -m "chore: nhịp tim giữ lịch chạy"
+            git push
+          fi
