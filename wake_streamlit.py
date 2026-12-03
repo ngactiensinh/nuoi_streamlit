@@ -1,8 +1,14 @@
 """
 Script tự động đánh thức các app Streamlit Community Cloud đang ngủ đông.
 
-Phiên bản 3 — sửa lỗi "job chạy quá 1 tiếng bị hủy, app cuối danh sách không
-bao giờ được đánh thức" (như tomtattinbai):
+Phiên bản 4 — gọn lại cho 4 app còn dùng:
+- Chạy cả 4 app cùng lúc, ngân sách 20 phút (thường xong trong 3–5 phút).
+- Sau khi thấy app lên, CHỜ APP CHẠY XONG (hết vòng quay "Running..." / spinner)
+  rồi mới rời đi. App nặng như chatbot-nang-luong (nạp model embedding) nhờ vậy
+  được "hâm nóng" sẵn, người dùng mở vào là dùng được ngay.
+- Workflow chạy 3 tiếng/lần và tự giữ cho GitHub không tắt lịch chạy sau 60 ngày.
+
+Từ bản 3:
 - Chạy SONG SONG nhiều app một lúc (mặc định 4), mỗi app một trình duyệt riêng.
 - Có ngân sách thời gian tổng (mặc định 45 phút): gần hết giờ thì bỏ lượt thử
   lại để kịp in kết quả, không bao giờ bị GitHub hủy giữa chừng.
@@ -44,35 +50,28 @@ except AttributeError:
 # Danh sách app cần giữ thức
 # ---------------------------------------------------------------------------
 STREAMLIT_APPS = [
-    "https://congvieccanhan.streamlit.app/",
-    "https://thuvien-python-ngacvantuan.streamlit.app/",
-    "https://bantinchibo.streamlit.app/",
-    "https://tracuuluong-tgdvtq.streamlit.app/",
-    "https://dangkytinbaitgdv.streamlit.app/",
-    "https://diemtinhangngaytgdv.streamlit.app/",
-    "https://hesinhthaitgdv.streamlit.app/",
-    "https://quan-ly-ho-so-tgdv.streamlit.app/",
-    "https://tailieuhopbtgdv.streamlit.app/",
-    "https://thongketruycap.streamlit.app/",
-    "https://tomtattinbai.streamlit.app/",
-    "https://tgdv-miniapp-app.streamlit.app/",
+    "https://bantinchibo.streamlit.app/",            # repo bantinchibo
+    "https://tracuuluong-tgdvtq.streamlit.app/",     # repo chatbot-nang-luong
+    "https://thongketruycap.streamlit.app/",         # repo thongketruycap
+    "https://tomtattinbai.streamlit.app/",           # repo tomtat-tinbai
 ]
 
 # ---------------------------------------------------------------------------
 # Cấu hình thời gian (giây)
 # ---------------------------------------------------------------------------
 MAX_WORKERS = int(os.environ.get("MAX_WORKERS", "4"))          # số app chạy cùng lúc
-TOTAL_BUDGET = int(os.environ.get("TOTAL_BUDGET", str(45 * 60)))  # ngân sách tổng
+TOTAL_BUDGET = int(os.environ.get("TOTAL_BUDGET", str(20 * 60)))  # ngân sách tổng
 
 PAGE_LOAD_TIMEOUT = 60   # tối đa chờ tải trang
 DETECT_TIMEOUT = 45      # tối đa chờ để nhận ra trạng thái ban đầu của app
-WAKE_TIMEOUT = 150       # tối đa chờ app khởi động sau khi bấm đánh thức
-STAY_SECONDS = 15        # ở lại app đang chạy để Streamlit tính là có truy cập
+WAKE_TIMEOUT = 240       # tối đa chờ app khởi động sau khi bấm (cài lại thư viện có thể lâu)
+IDLE_TIMEOUT = 180       # tối đa chờ app chạy xong lần đầu (nạp model, đọc tài liệu...)
+STAY_SECONDS = 20        # ở thêm sau khi app chạy xong để Streamlit tính là có truy cập
 POLL_INTERVAL = 5
 RETRY_DELAY = 10
 
 # Thời gian xấu nhất cho một lượt xử lý một app (dùng để quyết định có thử lại)
-APP_WORST_CASE = PAGE_LOAD_TIMEOUT + DETECT_TIMEOUT + WAKE_TIMEOUT + STAY_SECONDS + 30
+APP_WORST_CASE = PAGE_LOAD_TIMEOUT + DETECT_TIMEOUT + WAKE_TIMEOUT + IDLE_TIMEOUT + STAY_SECONDS + 30
 
 SCREENSHOT_DIR = Path("screenshots")
 
@@ -241,6 +240,49 @@ def has_running_app(driver):
     return False
 
 
+BUSY_JS = """
+const st = document.querySelector('[data-testid="stStatusWidget"]');
+const running = st && /running|đang chạy/i.test(st.innerText || '');
+const spin = [...document.querySelectorAll('[data-testid="stSpinner"]')]
+  .some(e => e.offsetParent !== null);
+return Boolean(running || spin);
+"""
+
+
+def app_busy(driver):
+    """True nếu app đang chạy dở (hiện 'Running...' hoặc vòng quay spinner)."""
+    safe_default(driver)
+    try:
+        if driver.execute_script(BUSY_JS):
+            return True
+    except WebDriverException:
+        pass
+    for i in range(frame_count(driver)):
+        try:
+            driver.switch_to.frame(i)
+            if driver.execute_script(BUSY_JS):
+                return True
+        except WebDriverException:
+            pass
+        finally:
+            safe_default(driver)
+    return False
+
+
+def wait_until_idle(driver, log):
+    """Chờ app chạy xong lần đầu để cache (model, tài liệu) được nạp sẵn."""
+    start = time.time()
+    time.sleep(POLL_INTERVAL)
+    while time.time() - start < IDLE_TIMEOUT and app_busy(driver):
+        time.sleep(POLL_INTERVAL)
+    waited = int(time.time() - start)
+    if app_busy(driver):
+        log(f"  ⏳ App vẫn đang chạy dở sau {waited} giây (vẫn tính là đã thức)")
+    else:
+        log(f"  • App chạy xong sau {waited} giây")
+    time.sleep(STAY_SECONDS)
+
+
 def detect_state(driver):
     """Trả về: running / sleeping / booting / error_page / over_limit / no_access / unknown."""
     text = collect_text(driver)
@@ -351,7 +393,7 @@ def process_app(url, attempt, log):
         log(f"  • Trạng thái ban đầu: {state}")
 
         if state == "running":
-            time.sleep(STAY_SECONDS)
+            wait_until_idle(driver, log)
             log("  ✅ App đang chạy")
             return "already_awake"
 
@@ -376,7 +418,7 @@ def process_app(url, attempt, log):
         )
 
         if state == "running":
-            time.sleep(STAY_SECONDS)
+            wait_until_idle(driver, log)
             log("  🟢 App đã chạy")
             return "woken"
 
